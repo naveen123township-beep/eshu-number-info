@@ -18,7 +18,7 @@ export default async function handler(req, res) {
         return res.status(200).end();
     }
 
-    const { action, q, password, number, code, credits, userId, announcement } = req.query;
+    const { action, q, password, number, aadhar, code, credits, userId, announcement } = req.query;
 
     if (action === 'admin_login') {
         if (password === 'ESHU16') {
@@ -220,6 +220,52 @@ export default async function handler(req, res) {
         const qParam = q;
         if (!qParam) return res.status(400).json({ encrypted: false });
         let cleaned = qParam.replace(/\+91/g, '').replace(/[\s\-\(\)]/g, '').trim();
+        if (cleaned.length > 10) cleaned = cleaned.slice(-10);
+
+        const isEncrypted = await redis('SISMEMBER', 'encrypted_numbers', cleaned);
+        if (isEncrypted === 1) {
+            return res.status(200).json({ 
+                encrypted: true, 
+                message: "Number is encrypted contact admin 8123561579" 
+            });
+        }
+        return res.status(200).json({ encrypted: false });
+    }
+
+    if (action === 'lookup_number') {
+        const target = number || q;
+        if (!target) return res.status(400).json({ success: false, message: 'Number required.' });
+        let cleaned = target.replace(/\+91/g, '').replace(/[\s\-\(\)]/g, '').trim();
+        if (cleaned.length > 10) cleaned = cleaned.slice(-10);
+
+        try {
+            const apiUrl = `https://devilswillrise.kotakmahindrabank9090.workers.dev/number?key=ALPHA_UNLIMITED&number=${cleaned}`;
+            const response = await fetch(apiUrl);
+            const data = await response.json();
+            return res.status(200).json(data);
+        } catch (err) {
+            return res.status(502).json({ success: false, message: 'Failed to reach upstream number API.' });
+        }
+    }
+
+    if (action === 'lookup_aadhar') {
+        const target = aadhar || q;
+        if (!target) return res.status(400).json({ success: false, message: 'Aadhar required.' });
+        const cleaned = target.replace(/[\s\-]/g, '').trim();
+
+        try {
+            const apiUrl = `https://devilswillrise.kotakmahindrabank9090.workers.dev/aadhar?key=ALPHA_UNLIMITED&aadhar=${cleaned}`;
+            const response = await fetch(apiUrl);
+            const data = await response.json();
+            return res.status(200).json(data);
+        } catch (err) {
+            return res.status(502).json({ success: false, message: 'Failed to reach upstream Aadhar API.' });
+        }
+    }
+
+    return res.status(400).json({ success: false, message: 'Invalid action.' });
+}
+eplace(/[\s\-\(\)]/g, '').trim();
         if (cleaned.length > 10) cleaned = cleaned.slice(-10);
 
         const isEncrypted = await redis('SISMEMBER', 'encrypted_numbers', cleaned);
