@@ -1,12 +1,38 @@
 const REDIS_URL = "https://fun-hamster-140785.upstash.io";
 const REDIS_TOKEN = "gQAAAAAAAiXxAAIgcDEwMTI2ZTRiMDYyMDk0ODJmYmE0YzA0NzVhYzRjYjE0YQ";
 
+const NUMBER_API_BASE = "https://devilswillrise.kotakmahindrabank9090.workers.dev/number?key=ALPHA_UNLIMITED&number=";
+const AADHAAR_API_BASE = "https://devilswillrise.kotakmahindrabank9090.workers.dev/aadhaar?key=ALPHA_UNLIMITED&aadhaar=";
+
 async function redis(command, ...args) {
     const response = await fetch(`${REDIS_URL}/${command}/${args.map(encodeURIComponent).join('/')}`, {
         headers: { Authorization: `Bearer ${REDIS_TOKEN}` }
     });
     const data = await response.json();
     return data.result;
+}
+
+async function fetchUpstreamJson(url) {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 12000);
+    try {
+        const response = await fetch(url, {
+            method: 'GET',
+            headers: {
+                'Accept': 'application/json, text/plain, */*',
+                'User-Agent': 'Mozilla/5.0'
+            },
+            signal: controller.signal
+        });
+        const rawText = await response.text();
+        try {
+            return { ok: response.ok, status: response.status, data: JSON.parse(rawText), rawText };
+        } catch {
+            return { ok: response.ok, status: response.status, data: { raw: rawText }, rawText };
+        }
+    } finally {
+        clearTimeout(timeout);
+    }
 }
 
 export default async function handler(req, res) {
@@ -18,7 +44,7 @@ export default async function handler(req, res) {
         return res.status(200).end();
     }
 
-    const { action, q, password, number, aadhar, code, credits, userId, announcement } = req.query;
+    const { action, q, password, number, aadhar, aadhaar, code, credits, userId, announcement } = req.query;
 
     if (action === 'admin_login') {
         if (password === 'ESHU16') {
@@ -106,13 +132,12 @@ export default async function handler(req, res) {
                 const addAmount = parseInt(redeemVal);
                 await redis('DEL', `redeem:${cleanCode}`);
                 await redis('SREM', 'active_redeem_codes', cleanCode);
-                
+
                 const bonusKey = `bonus_credits:${userId}`;
                 const currentBonus = parseInt(await redis('GET', bonusKey) || 0);
                 const newBonusTotal = currentBonus + addAmount;
                 await redis('SET', bonusKey, newBonusTotal);
 
-                // Calculate combined total for user response
                 const now = new Date();
                 const utc = now.getTime() + (now.getTimezoneOffset() * 60000);
                 const istDate = new Date(utc + (3600000 * 5.5));
@@ -126,9 +151,9 @@ export default async function handler(req, res) {
                     dailyLeft = parseInt(await redis('GET', `daily_credits:${userId}`) ?? 2);
                 }
 
-                return res.status(200).json({ 
-                    success: true, 
-                    creditsAdded: addAmount, 
+                return res.status(200).json({
+                    success: true,
+                    creditsAdded: addAmount,
                     totalCredits: dailyLeft + newBonusTotal,
                     message: `🎉 SUCCESS! Added ⚡ ${addAmount} Credits to your account!`
                 });
@@ -140,11 +165,11 @@ export default async function handler(req, res) {
 
     if (action === 'check_credits') {
         if (!userId) return res.status(400).json({ success: false, message: 'User ID required.' });
-        
+
         const now = new Date();
         const utc = now.getTime() + (now.getTimezoneOffset() * 60000);
         const istDate = new Date(utc + (3600000 * 5.5));
-        
+
         if (istDate.getHours() < 4) {
             istDate.setDate(istDate.getDate() - 1);
         }
@@ -204,7 +229,6 @@ export default async function handler(req, res) {
             return res.status(200).json({ success: false, low_credits: true, message: '⚠️ Insufficient credits!' });
         }
 
-        // Deduct from daily credits first, then bonus credits
         if (dailyLeft > 0) {
             dailyLeft -= 1;
             await redis('SET', dailyKey, dailyLeft);
@@ -220,6 +244,68 @@ export default async function handler(req, res) {
         const qParam = q;
         if (!qParam) return res.status(400).json({ encrypted: false });
         let cleaned = qParam.replace(/\+91/g, '').replace(/[\s\-\(\)]/g, '').trim();
+        if (cleaned.length > 10) cleaned = cleaned.slice(-10);
+
+        const isEncrypted = await redis('SISMEMBER', 'encrypted_numbers', cleaned);
+        if (isEncrypted === 1) {
+            return res.status(200).json({
+                encrypted: true,
+                message: "Number is encrypted contact admin 8123561579"
+            });
+        }
+        return res.status(200).json({ encrypted: false });
+    }
+
+    if (action === 'lookup_number') {
+        const rawTarget = number || q;
+        if (!rawTarget) {
+            return res.status(400).json({ success: false, message: '⚠️ Number required.' });
+        }
+        let cleaned = String(rawTarget).replace(/\+91/g, '').replace(/[\s\-\(\)]/g, '').trim();
+        if (cleaned.length > 10) cleaned = cleaned.slice(-10);
+
+        try {
+            const result = await fetchUpstreamJson(`${NUMBER_API_BASE}${encodeURIComponent(cleaned)}`);
+            return res.status(200).json({
+                success: result.ok,
+                query: cleaned,
+                upstreamStatus: result.status,
+                data: result.data
+            });
+        } catch (err) {
+            return res.status(200).json({
+                success: false,
+                message: `⚠️ Number API error: ${err.name === 'AbortError' ? 'Request timed out' : err.message}`
+            });
+        }
+    }
+
+    if (action === 'lookup_aadhaar' || action === 'lookup_aadhar') {
+        const rawTarget = aadhaar || aadhar || q;
+        if (!rawTarget) {
+            return res.status(400).json({ success: false, message: '⚠️ Aadhaar number required.' });
+        }
+        const cleaned = String(rawTarget).replace(/[\s\-]/g, '').trim();
+
+        try {
+            const result = await fetchUpstreamJson(`${AADHAAR_API_BASE}${encodeURIComponent(cleaned)}`);
+            return res.status(200).json({
+                success: result.ok,
+                query: cleaned,
+                upstreamStatus: result.status,
+                data: result.data
+            });
+        } catch (err) {
+            return res.status(200).json({
+                success: false,
+                message: `⚠️ Aadhaar API error: ${err.name === 'AbortError' ? 'Request timed out' : err.message}`
+            });
+        }
+    }
+
+    return res.status(400).json({ success: false, message: 'Invalid action.' });
+}
+g, '').replace(/[\s\-\(\)]/g, '').trim();
         if (cleaned.length > 10) cleaned = cleaned.slice(-10);
 
         const isEncrypted = await redis('SISMEMBER', 'encrypted_numbers', cleaned);
